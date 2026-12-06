@@ -7,6 +7,7 @@ using Emby.Server.Implementations.Data;
 using Emby.Server.Implementations.Library.Search;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Extensions;
 using Jellyfin.Server.Implementations.Item;
 using Jellyfin.Server.Implementations.Tests.Item;
 using MediaBrowser.Controller.Configuration;
@@ -132,6 +133,41 @@ public sealed class SqlSearchProviderTests : SqliteDbTestFixture
         var plan = Explain(query);
         Assert.Contains(plan, line => line.Contains("COVERING INDEX IX_AncestorIds_ParentItemId_ItemId (ParentItemId=?)", StringComparison.Ordinal));
         Assert.DoesNotContain(plan, line => line.Contains("sqlite_autoindex_AncestorIds_1", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Tony Hawk's Pro Skater 2", "Tony Hawk 2", true)]
+    [InlineData("Tony Hawk’s Pro Skater 2", "Tony Hawks 2", true)]
+    [InlineData("Tony Hawk's Pro Skater 2", "Tony Hawk’s 2", true)]
+    [InlineData("Tony Hawk’s Pro Skater 20", "Tony Hawk 2", false)]
+    [InlineData("Spider’s Web", "Spiders Web", true)]
+    [InlineData("Baldur’s Gate: Enhanced Edition", "Baldurs Gate", true)]
+    [InlineData("O'Brien", "Obrien", true)]
+    [InlineData("Obrien", "O’Brien", true)]
+    public async Task Search_WithOrWithoutApostrophes_MatchesExistingTitles(string title, string search, bool expected)
+    {
+        var lookup = new ItemTypeLookup();
+        var id = Guid.NewGuid();
+        using (var context = CreateDbContext())
+        {
+            var item = CreateMovie(id, lookup.BaseItemKindNames[BaseItemKind.Movie]!, _movieLibraryId, null);
+            item.Name = title;
+            item.CleanName = title.GetCleanValue();
+            item.SortName = title;
+            context.BaseItems.Add(item);
+            await context.SaveChangesAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+        }
+
+        RestrictUserTo(_movieLibraryId);
+        var suggestions = await SearchAsync(search).ConfigureAwait(true);
+        var items = CreateBaseItemRepository(lookup).GetItemList(new InternalItemsQuery
+        {
+            ParentId = _movieLibraryId,
+            SearchTerm = search
+        });
+
+        Assert.Equal(expected, suggestions.Contains(id));
+        Assert.Equal(expected, items.Select(x => x.Id).Contains(id));
     }
 
     private void RestrictUserTo(params Guid[] libraryIds)
