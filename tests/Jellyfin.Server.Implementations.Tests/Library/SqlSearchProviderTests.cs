@@ -144,7 +144,16 @@ public sealed class SqlSearchProviderTests : SqliteDbTestFixture
     [InlineData("Baldur’s Gate: Enhanced Edition", "Baldurs Gate", true)]
     [InlineData("O'Brien", "Obrien", true)]
     [InlineData("Obrien", "O’Brien", true)]
-    public async Task Search_WithOrWithoutApostrophes_MatchesExistingTitles(string title, string search, bool expected)
+    [InlineData("The Hawks: A Documentary", "Hawk Documentary", true)]
+    [InlineData("Tony Hawks Pro Skater 2", "Tony Hawk 2", true)]
+    [InlineData("Tony Hawk Pro Skater 2", "Tony Hawks 2", true)]
+    [InlineData("Tony Hawks Pro Skater 20", "Tony Hawk 2", false)]
+    [InlineData("Tony Hawk Pro Skater 2", "Tony Hakw 2", true)]
+    [InlineData("Tony Hawk Pro Skater 2", "Tony Hawq 2", true)]
+    [InlineData("Tony Hawk Pro Skater 2", "Tonu Hakw 2", false)]
+    [InlineData("Spider-Man: Homecoming", "Spider Homecomign", true)]
+    [InlineData("The Fog", "Dog", false)]
+    public async Task Search_FallbackMatchesTitleWords(string title, string search, bool expected)
     {
         var lookup = new ItemTypeLookup();
         var id = Guid.NewGuid();
@@ -168,6 +177,34 @@ public sealed class SqlSearchProviderTests : SqliteDbTestFixture
 
         Assert.Equal(expected, suggestions.Contains(id));
         Assert.Equal(expected, items.Select(x => x.Id).Contains(id));
+    }
+
+    [Fact]
+    public async Task SearchAsync_RanksExistingMatchesAboveFuzzyMatches()
+    {
+        var lookup = new ItemTypeLookup();
+        var movieType = lookup.BaseItemKindNames[BaseItemKind.Movie]!;
+        var exactId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var fuzzyId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        using (var context = CreateDbContext())
+        {
+            var exact = CreateMovie(exactId, movieType, _movieLibraryId, null);
+            exact.Name = "A Film About a Hawkish Detective";
+            exact.CleanName = exact.Name.GetCleanValue();
+            exact.SortName = exact.Name;
+
+            var fuzzy = CreateMovie(fuzzyId, movieType, _movieLibraryId, null);
+            fuzzy.Name = "The Hakw";
+            fuzzy.CleanName = fuzzy.Name.GetCleanValue();
+            fuzzy.SortName = fuzzy.Name;
+
+            context.BaseItems.AddRange(exact, fuzzy);
+            await context.SaveChangesAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+        }
+
+        RestrictUserTo(_movieLibraryId);
+
+        Assert.Equal([exactId, fuzzyId], await SearchAsync("Hawk").ConfigureAwait(true));
     }
 
     private void RestrictUserTo(params Guid[] libraryIds)
