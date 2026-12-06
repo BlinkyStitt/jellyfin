@@ -7,6 +7,7 @@ using Emby.Server.Implementations.Data;
 using Emby.Server.Implementations.Library.Search;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Extensions;
 using Jellyfin.Server.Implementations.Item;
 using Jellyfin.Server.Implementations.Tests.Item;
 using MediaBrowser.Controller.Configuration;
@@ -88,6 +89,41 @@ public sealed class SqlSearchProviderTests : SqliteDbTestFixture
         Assert.Equal([_primaryId], hits);
     }
 
+    [Theory]
+    [InlineData("Tony Hawk's Pro Skater 2", "Tony Hawk 2", true)]
+    [InlineData("Tony Hawk’s Pro Skater 2", "Tony Hawks 2", true)]
+    [InlineData("Tony Hawk's Pro Skater 2", "Tony Hawk’s 2", true)]
+    [InlineData("Tony Hawk’s Pro Skater 20", "Tony Hawk 2", false)]
+    [InlineData("Spider’s Web", "Spiders Web", true)]
+    [InlineData("Baldur’s Gate: Enhanced Edition", "Baldurs Gate", true)]
+    [InlineData("O'Brien", "Obrien", true)]
+    [InlineData("Obrien", "O’Brien", true)]
+    public async Task Search_WithOrWithoutApostrophes_MatchesExistingTitles(string title, string search, bool expected)
+    {
+        var lookup = new ItemTypeLookup();
+        var id = Guid.NewGuid();
+        using (var context = CreateDbContext())
+        {
+            var item = CreateMovie(id, lookup.BaseItemKindNames[BaseItemKind.Movie]!, _movieLibraryId, null);
+            item.Name = title;
+            item.CleanName = title.GetCleanValue();
+            item.SortName = title;
+            context.BaseItems.Add(item);
+            await context.SaveChangesAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+        }
+
+        RestrictUserTo(_movieLibraryId);
+        var suggestions = await SearchAsync(search).ConfigureAwait(true);
+        var items = CreateBaseItemRepository(lookup).GetItemList(new InternalItemsQuery
+        {
+            ParentId = _movieLibraryId,
+            SearchTerm = search
+        });
+
+        Assert.Equal(expected, suggestions.Contains(id));
+        Assert.Equal(expected, items.Select(x => x.Id).Contains(id));
+    }
+
     private void RestrictUserTo(params Guid[] libraryIds)
     {
         _libraryManager
@@ -95,10 +131,10 @@ public sealed class SqlSearchProviderTests : SqliteDbTestFixture
             .Callback<InternalItemsQuery, User>((query, _) => query.TopParentIds = libraryIds);
     }
 
-    private async Task<List<Guid>> SearchAsync()
+    private async Task<List<Guid>> SearchAsync(string searchTerm = "coco")
     {
         var results = await _provider.SearchAsync(
-            new SearchProviderQuery { SearchTerm = "coco", UserId = _user.Id, Limit = 10 },
+            new SearchProviderQuery { SearchTerm = searchTerm, UserId = _user.Id, Limit = 10 },
             CancellationToken.None).ConfigureAwait(false);
 
         return results.Select(r => r.ItemId).ToList();
