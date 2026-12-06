@@ -32,6 +32,7 @@ public class SqlSearchProvider : IInternalSearchProvider
     private const float PrefixMatchScore = 80f;
     private const float WordPrefixMatchScore = 75f;
     private const float ContainsMatchScore = 50f;
+    private const float FallbackMatchScore = 25f;
 
     private static readonly Guid _placeholderId = Guid.Parse("00000000-0000-0000-0000-000000000001");
 
@@ -130,7 +131,7 @@ public class SqlSearchProvider : IInternalSearchProvider
                 titleMatch = titleMatch.Or(e => e.SortName != null && EF.Functions.Like(e.SortName, likeSortName));
             }
 
-            dbQuery = dbQuery.Where(titleMatch.Or(TitleSearch.ApostropheFallback(rawSearchTerm)));
+            dbQuery = dbQuery.Where(titleMatch.Or(TitleSearch.ApostropheFallback(rawSearchTerm)).Or(TitleSearch.FuzzyFallback(cleanSearchTerm)));
 
             dbQuery = ApplyTypeFilter(dbQuery, query.IncludeItemTypes, query.ExcludeItemTypes);
             dbQuery = ApplyMediaTypeFilter(dbQuery, query.MediaTypes);
@@ -140,8 +141,8 @@ public class SqlSearchProvider : IInternalSearchProvider
 
             // Compute the score in SQL: the ternary translates to a CASE WHEN. CleanName is
             // the pre-normalized (lowercase, diacritic-stripped) form, so we score against it
-            // directly without any per-row case conversion. Items that match only via
-            // OriginalTitle fall through to the Contains tier.
+            // directly without any per-row case conversion. Exact substrings in any
+            // searched title field take precedence over fallback matches.
             // Tie-break by Id for deterministic ordering so the explicit OrderBy + Take
             // satisfies EF Core's row-limiting-with-OrderBy requirement.
             var scored = dbQuery.Select(e => new
@@ -151,7 +152,11 @@ public class SqlSearchProvider : IInternalSearchProvider
                     (e.CleanName == cleanSearchTerm) ? ExactMatchScore
                     : e.CleanName!.StartsWith(cleanSearchTerm) ? PrefixMatchScore
                     : e.CleanName!.Contains(cleanPrefix) ? WordPrefixMatchScore
-                    : ContainsMatchScore
+                    : e.CleanName!.Contains(cleanSearchTerm)
+                        || (e.OriginalTitle != null && EF.Functions.Like(e.OriginalTitle, likeOriginal))
+                        || (likeSortName != null && e.SortName != null && EF.Functions.Like(e.SortName, likeSortName))
+                        ? ContainsMatchScore
+                        : FallbackMatchScore
             });
 
             return await scored

@@ -272,7 +272,7 @@ public sealed partial class BaseItemRepository
                 var likeSearchTerm = $"%{originalSearchTerm}%";
                 Expression<Func<BaseItemEntity, bool>> exact = e => e.CleanName!.Contains(cleanedSearchTerm)
                     || (e.OriginalTitle != null && EF.Functions.Like(e.OriginalTitle, likeSearchTerm));
-                baseQuery = baseQuery.Where(exact.Or(TitleSearch.ApostropheFallback(originalSearchTerm)));
+                baseQuery = baseQuery.Where(exact.Or(TitleSearch.ApostropheFallback(originalSearchTerm)).Or(TitleSearch.FuzzyFallback(cleanedSearchTerm)));
             }
         }
 
