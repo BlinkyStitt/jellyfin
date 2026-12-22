@@ -7,6 +7,7 @@ using Emby.Server.Implementations.Data;
 using Emby.Server.Implementations.Library.Search;
 using Jellyfin.Database.Implementations;
 using Jellyfin.Database.Implementations.Entities;
+using Jellyfin.Extensions;
 using Jellyfin.Server.Implementations.Item;
 using Jellyfin.Server.Implementations.Tests.Item;
 using MediaBrowser.Controller.Configuration;
@@ -132,6 +133,78 @@ public sealed class SqlSearchProviderTests : SqliteDbTestFixture
         var plan = Explain(query);
         Assert.Contains(plan, line => line.Contains("COVERING INDEX IX_AncestorIds_ParentItemId_ItemId (ParentItemId=?)", StringComparison.Ordinal));
         Assert.DoesNotContain(plan, line => line.Contains("sqlite_autoindex_AncestorIds_1", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("Tony Hawk's Pro Skater 2", "Tony Hawk 2", true)]
+    [InlineData("Tony Hawk’s Pro Skater 2", "Tony Hawks 2", true)]
+    [InlineData("Tony Hawk's Pro Skater 2", "Tony Hawk’s 2", true)]
+    [InlineData("Tony Hawk’s Pro Skater 20", "Tony Hawk 2", false)]
+    [InlineData("Spider’s Web", "Spiders Web", true)]
+    [InlineData("Baldur’s Gate: Enhanced Edition", "Baldurs Gate", true)]
+    [InlineData("O'Brien", "Obrien", true)]
+    [InlineData("Obrien", "O’Brien", true)]
+    [InlineData("The Hawks: A Documentary", "Hawk Documentary", true)]
+    [InlineData("Tony Hawks Pro Skater 2", "Tony Hawk 2", true)]
+    [InlineData("Tony Hawk Pro Skater 2", "Tony Hawks 2", true)]
+    [InlineData("Tony Hawks Pro Skater 20", "Tony Hawk 2", false)]
+    [InlineData("Tony Hawk Pro Skater 2", "Tony Hakw 2", true)]
+    [InlineData("Tony Hawk Pro Skater 2", "Tony Hawq 2", true)]
+    [InlineData("Tony Hawk Pro Skater 2", "Tonu Hakw 2", false)]
+    [InlineData("Spider-Man: Homecoming", "Spider Homecomign", true)]
+    [InlineData("The Fog", "Dog", false)]
+    public async Task Search_FallbackMatchesTitleWords(string title, string search, bool expected)
+    {
+        var lookup = new ItemTypeLookup();
+        var id = Guid.NewGuid();
+        using (var context = CreateDbContext())
+        {
+            var item = CreateMovie(id, lookup.BaseItemKindNames[BaseItemKind.Movie]!, _movieLibraryId, null);
+            item.Name = title;
+            item.CleanName = title.GetCleanValue();
+            item.SortName = title;
+            context.BaseItems.Add(item);
+            await context.SaveChangesAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+        }
+
+        RestrictUserTo(_movieLibraryId);
+        var suggestions = await SearchAsync(search).ConfigureAwait(true);
+        var items = CreateBaseItemRepository(lookup).GetItemList(new InternalItemsQuery
+        {
+            ParentId = _movieLibraryId,
+            SearchTerm = search
+        });
+
+        Assert.Equal(expected, suggestions.Contains(id));
+        Assert.Equal(expected, items.Select(x => x.Id).Contains(id));
+    }
+
+    [Fact]
+    public async Task SearchAsync_RanksExistingMatchesAboveFuzzyMatches()
+    {
+        var lookup = new ItemTypeLookup();
+        var movieType = lookup.BaseItemKindNames[BaseItemKind.Movie]!;
+        var exactId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var fuzzyId = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        using (var context = CreateDbContext())
+        {
+            var exact = CreateMovie(exactId, movieType, _movieLibraryId, null);
+            exact.Name = "A Film About a Hawkish Detective";
+            exact.CleanName = exact.Name.GetCleanValue();
+            exact.SortName = exact.Name;
+
+            var fuzzy = CreateMovie(fuzzyId, movieType, _movieLibraryId, null);
+            fuzzy.Name = "The Hakw";
+            fuzzy.CleanName = fuzzy.Name.GetCleanValue();
+            fuzzy.SortName = fuzzy.Name;
+
+            context.BaseItems.AddRange(exact, fuzzy);
+            await context.SaveChangesAsync(TestContext.Current.CancellationToken).ConfigureAwait(true);
+        }
+
+        RestrictUserTo(_movieLibraryId);
+
+        Assert.Equal([exactId, fuzzyId], await SearchAsync("Hawk").ConfigureAwait(true));
     }
 
     private void RestrictUserTo(params Guid[] libraryIds)
