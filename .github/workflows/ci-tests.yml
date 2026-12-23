@@ -13,7 +13,7 @@ jobs:
     strategy:
       matrix:
         os: ["ubuntu-latest", "macos-latest", "windows-latest"]
-      fail-fast: false
+      fail-fast: true
 
     runs-on: "${{ matrix.os }}"
     steps:
@@ -30,6 +30,7 @@ jobs:
           --collect:"XPlat Code Coverage"
           --settings tests/coverletArgs.runsettings
           --verbosity minimal
+          -- xUnit.StopOnFail=true
 
       - name: Merge code coverage results
         uses: danielpalme/ReportGenerator-GitHub-Action@861674232075b2c6bd1405a04c4bb9b150653e81 # v5.5.12
